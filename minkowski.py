@@ -39,7 +39,14 @@ def createMinkowskiList(f_list,cols3,f_list2,dec_list,dec_list2 ):
 ####################################################
 ###               PROSPECT THEORY                ###
 ####################################################
-def value_function(x, alpha=0.88, beta=0.88, lambd=2.25):
+# Senaryo çalıştırmaları için aktif parametreler (scenarios.py burayı değiştirir)
+PT_PARAMS = {'alpha': 0.88, 'beta': 0.88, 'lambd': 2.25}
+# Minkowski mesafe derecesi (tüm minkowski_* fonksiyonları kullanır)
+MINKOWSKI_P = 2
+# Son Minkowski_Prospect çalıştırmasının normalize çıktıları: [(grup_etiketi, satırlar), ...]
+LAST_NORMALIZED_OUTPUTS = []
+
+def value_function(x, alpha=None, beta=None, lambd=None):
     """
     Computes the Value Function from Prospect Theory.
 
@@ -52,11 +59,13 @@ def value_function(x, alpha=0.88, beta=0.88, lambd=2.25):
     Returns:
         float: The subjective value of the outcome.
     """
+    alpha = PT_PARAMS['alpha'] if alpha is None else alpha
+    beta = PT_PARAMS['beta'] if beta is None else beta
+    lambd = PT_PARAMS['lambd'] if lambd is None else lambd
     if x >= 0:
         return x ** alpha  # Gains
     else:
         return -lambd * (-x) ** beta  # Loss
-    es
 
 ####################################################
 ###             MINKOWSKI - PROSPECT             ###
@@ -78,11 +87,13 @@ def Minkowski_Prospect(criteria,data,cols,weights):
     # Alternatifler bu toplam değere göre rank ediliyor.
     final_list = []
     final_list2 = []
+    normalized_outputs = []
     for i in range(0, len(unique_values)):
         grouped_data = grouped[unique_values[i]]
         distanced_grouped_data,cols2 = runMinkowski(criteria,grouped_data,cols)
         columns = cols2[:]
-        normalized_data2 = min_max_normalize(distanced_grouped_data,len(cols))
+        normalized_data2 = min_max_normalize(distanced_grouped_data,len(cols),criteria)
+        normalized_outputs.append(('I=' + str(unique_values[i]), normalized_data2))
         # minkowskiyi normalize etme denemesi
         # weighted_normalized_data2 = applyWeight(normalized_data2, weights[0])
         sum,cols3,modified_data = rank_by_CA(normalized_data2,cols2,grouped_data)
@@ -104,7 +115,11 @@ def Minkowski_Prospect(criteria,data,cols,weights):
     # declinedIvalue listesinde 0 degerleri icin CA inf degerleri icin CDA diger degerler icin de I value hesaplanıyor
     # uzaklık hesaplamada değişiklik yok sadece Prospect value function kısmına negatif deger olarak gönderiliyor.
     daList = runMinkowski(criteria, declined_list, cols, declinedIvalue,1)
-    normalized_dataDeclined =  min_max_normalize(daList[0],len(cols))
+    normalized_dataDeclined =  min_max_normalize(daList[0],len(cols),criteria)
+    normalized_outputs.append(('Declined', normalized_dataDeclined))
+    global LAST_NORMALIZED_OUTPUTS
+    LAST_NORMALIZED_OUTPUTS = normalized_outputs
+    save_normalized_output(normalized_outputs, cols)
     # minkowskiyi normalize etme denemesi
     # weighted_normalized_dataDeclined = applyWeight(normalized_dataDeclined, weights[0])
 
@@ -147,7 +162,8 @@ def showRecommendationResults(results,colnames):
 ####################################################
 ###           MIN - MAX  NORMALIZATION           ###
 ####################################################
-def min_max_normalize(dataList,col_length):
+"""
+def min_max_normalize(dataList,col_length,criteria):
     normalized_dataList2 = []
     for col in range(1,col_length):
         normalized_dataList = []
@@ -166,6 +182,8 @@ def min_max_normalize(dataList,col_length):
            else:
               normalized_value = 1
 
+           if criteria[col-1][4] == 'TARGET' and criteria[col-1][3] != 'BOOLEAN' and len(dataList)>1:
+               normalized_value= 1 - normalized_value
            normalized_dataList.append(round(normalized_value,2))
         normalized_dataList2.append(normalized_dataList)
         transposed = [[normalized_dataList2[j][i] for j in range(len(normalized_dataList2))] for i in range(len(normalized_dataList2[0]))]
@@ -173,6 +191,55 @@ def min_max_normalize(dataList,col_length):
     for row in range(0,len(dataList)):
         transposed[row].append(dataList[row][col_length])
     return transposed
+"""
+def min_max_normalize(dataList, col_length, criteria):
+    n = len(dataList)
+
+    # 1) İlk sütun (alternatif adı/ID) olduğu gibi taşınır
+    columns = [[row[0] for row in dataList]]
+
+    # 2) Her kriter için: u_ij -> N_ij
+    for col in range(1, col_length):
+        crit = criteria[col - 1]
+        is_target_nonbool = (crit[4] == 'TARGET' and crit[3] != 'BOOLEAN')
+
+        # v(d_ij): prospect-adjusted distance değerleri
+        v = [row[col][0] for row in dataList]
+
+        if is_target_nonbool:
+            M_j = max([0] + v)                       # M_j = max({0} ∪ {v(d_kj)})
+            u = [(-x if x >= 0 else x - M_j) for x in v]
+        else:
+            u = list(v)                              # Boolean ve diğerleri: v(d_ij) aynen
+
+        # Eq. (10): min-max normalizasyon
+        u_min, u_max = min(u), max(u)
+        if u_max == u_min:
+            N = [1.0] * n
+        else:
+            N = [(x - u_min) / (u_max - u_min) for x in u]
+
+        columns.append([round(x, 2) for x in N])
+
+    # 3) Transpoze et ve son sütunu geri ekle
+    transposed = [list(r) for r in zip(*columns)]
+    for i, row in enumerate(transposed):
+        row.append(dataList[i][col_length])
+    return transposed
+
+####################################################
+###        SAVE NORMALIZED OUTPUT TO FILE        ###
+####################################################
+def save_normalized_output(normalized_outputs, cols, file_path='normalized_output.csv'):
+    # normalized_outputs: [(grup_etiketi, min_max_normalize ciktisi), ...]
+    headers = ['Group'] + list(cols) + ['IValue']
+    rows = []
+    for group_label, normalized in normalized_outputs:
+        for row in normalized:
+            rows.append([group_label] + list(row))
+    df = pd.DataFrame(rows, columns=headers)
+    df.to_csv(file_path, index=False, sep=';', decimal=',', encoding='utf-8-sig')
+    print('Normalized output saved to: ' + file_path)
 
 ####################################################
 ###               RANKING FUNCTION               ###
@@ -353,7 +420,8 @@ def runMinkowski(designData, systemData, cols,IValueList =0, disadv = 0):
 # design fuzzy (c, m, d) için design_criteria_type = COST iken (c, m, d) ---> (m, m, d) ye döner
 
 ###  FUZZY DESIGN - CRISP SINGULAR SYSTEM
-def minkowski_FS(num1, num2,  design_criteria_type ,deviation, flag, p=2):
+def minkowski_FS(num1, num2,  design_criteria_type ,deviation, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     a = float(num2)
     b_M = float(num1)
@@ -389,7 +457,8 @@ def minkowski_FS(num1, num2,  design_criteria_type ,deviation, flag, p=2):
 
 
 ###  FUZZY DESIGN - CRISP INTERVAL SYSTEM
-def minkowski_FI(num1, num2, design_criteria_type, deviation, flag, p=2):
+def minkowski_FI(num1, num2, design_criteria_type, deviation, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     b_M = float(num1)
     if(design_criteria_type=='BENEFIT'):
@@ -436,7 +505,8 @@ def minkowski_FI(num1, num2, design_criteria_type, deviation, flag, p=2):
     return CAo
 
 ###  FUZZY DESIGN - FUZZY SYSTEM
-def minkowski_FF(num1, num2, design_criteria_type, deviation, flag, p=2):
+def minkowski_FF(num1, num2, design_criteria_type, deviation, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     num1 = float(num1)
     a_M = float(num1)
@@ -500,7 +570,8 @@ def minkowski_FF(num1, num2, design_criteria_type, deviation, flag, p=2):
 # design interval (a, b) için design_criteria_type = COST iken (a, b) ---> singular (b) ye döner
 
 ###  CRISP INTERVAL DESIGN - CRISP SINGULAR SYSTEM
-def minkowski_IS(num1, num2,design_criteria_type, flag, p=2):
+def minkowski_IS(num1, num2,design_criteria_type, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     dataItemRanges = num1.split("-")
     a = float(dataItemRanges[0])
@@ -520,7 +591,8 @@ def minkowski_IS(num1, num2,design_criteria_type, flag, p=2):
     return CAo
 
 ###  CRISP INTERVAL DESIGN - CRISP INTERVAL SYSTEM
-def minkowski_II(num1, num2,design_criteria_type, flag, p=2):
+def minkowski_II(num1, num2,design_criteria_type, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     dataItemRanges=num1.split("-")
     a_L = float(dataItemRanges[0])
@@ -543,7 +615,8 @@ def minkowski_II(num1, num2,design_criteria_type, flag, p=2):
     return CAo
 
 ###  CRISP INTERVAL DESIGN - FUZZY SYSTEM
-def minkowski_IF(num1, num2, design_criteria_type,flag, p=2):
+def minkowski_IF(num1, num2, design_criteria_type,flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     dataItemRanges=num1.split("-")
     a = float(dataItemRanges[0])
@@ -572,14 +645,16 @@ def minkowski_IF(num1, num2, design_criteria_type,flag, p=2):
 ####################################################
 
 ###  CRISP SINGULAR DESIGN - CRISP SINGULAR SYSTEM
-def minkowski_SS(a, b, flag, p=2):
+def minkowski_SS(a, b, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     distance = abs(float(b)-float(a))
     CAo.append(round(distance,2))
     return CAo
 
 ###  CRISP SINGULAR DESIGN - CRISP INTERVAL SYSTEM
-def minkowski_SI(a, b, flag, p=2):
+def minkowski_SI(a, b, flag, p=None):
+    p = MINKOWSKI_P if p is None else p
     CAo =[]
     a = float(a)
     dataItemRanges=b.split("-")
@@ -590,7 +665,9 @@ def minkowski_SI(a, b, flag, p=2):
     return CAo
 
 ###  CRISP SINGULAR DESIGN - FUZZY SYSTEM
-def minkowski_SF(num1, num2, flag, p=2):
+def minkowski_SF(num1, num2, flag, p=None
+                 ):
+    p = MINKOWSKI_P if p is None else p
     num1=float(num1)
     CAo =[]
     if (')' in num2 ):
